@@ -13,6 +13,7 @@ use API\Modules\DataServices\Managers\DataServiceManager;
 use API\Modules\DataServices\Managers\DataServiceAccessManager;
 use API\Modules\DataServices\Managers\DataServiceActionManager;
 use API\Modules\DataServices\Managers\DataActionManager;
+use API\Modules\DSC\Managers\ContractDetailCredentialManager;
 use API\Modules\DSC\Managers\ContractDetailManager;
 use API\Modules\DSC\Managers\ContractManager;
 use API\Modules\DSC\Managers\RoleManager;
@@ -35,6 +36,7 @@ class ContractDetailController extends Controller
     private DataServiceAccessManager $dataServiceAccessManager;
     private DataServiceActionManager $dataServiceActionManager;
     private DataActionManager $dataActionManager;
+    private ContractDetailCredentialManager $contractDetailCredentialManager;
     private ContractDetailManager $contractDetailManager;
     private ContractManager $contractManager;
     private RoleManager $roleManager;
@@ -50,6 +52,7 @@ class ContractDetailController extends Controller
         $this->dataServiceAccessManager = new DataServiceAccessManager($systemEntityManager);
         $this->dataServiceActionManager = new DataServiceActionManager($systemEntityManager);
         $this->dataActionManager = new DataActionManager($systemEntityManager);
+        $this->contractDetailCredentialManager = new ContractDetailCredentialManager($systemEntityManager);
         $this->contractDetailManager = new ContractDetailManager($systemEntityManager);
         $this->contractManager = new ContractManager($systemEntityManager);
         $this->roleManager = new RoleManager($systemEntityManager);
@@ -144,6 +147,16 @@ class ContractDetailController extends Controller
         //if ($contractDetail->hasWorkspace !== $workspace->id) {
         //    throw new ContractDetailControllerException\BadWorkspaceException();
         //}
+
+        if ($this->contractDetailCredentialManager->hasForContractDetail($contractDetail->id)) {
+            $errorInfo = new ErrorInfo();
+            $errorInfo->title = "At least one credential depends on this contract detail";
+
+            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_BAD_REQUEST);
+            API::response()->setHeader("Content-Type", MimeType::Json->value);
+            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
+            API::response()->send();
+        }
 
         $this->contractDetailManager->delete($contractDetail);
 
