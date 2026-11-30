@@ -20,8 +20,8 @@ class Contract extends Model
     public int $validToTime;
     public string $verifiableCredentialType;
     public string $hasWorkspace;
-    public ?string $scopeType;
-    public ?string $scopeEntity;
+    public ?string $scopeType = null;
+    public ?string $scopeEntity = null;
 
     public function toEntity(): Entity
     {

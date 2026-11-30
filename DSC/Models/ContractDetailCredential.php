@@ -14,6 +14,7 @@ class ContractDetailCredential extends Model
 
     public string $id;
     public string $credentialType;
+    public string $serviceType = "";
     public string|object $serializedCredential;
     public string $hasContractDetail;
 
@@ -23,6 +24,9 @@ class ContractDetailCredential extends Model
         $entity->setId($this->id);
         $entity->setType(self::TYPE);
         $entity->setProperty("credentialType", $this->credentialType);
+        if ($this->serviceType !== "") {
+            $entity->setProperty("serviceType", $this->serviceType);
+        }
         // Store the credential as a JSON literal so the broker leaves its contents intact.
         $entity->setProperty("serializedCredential", json_encode($this->serializedCredential, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
         $entity->setRelationship("hasContractDetail", $this->hasContractDetail);
@@ -33,6 +37,7 @@ class ContractDetailCredential extends Model
     {
         $this->id = $entity->getId();
         $this->credentialType = $entity->getProperty("credentialType");
+        $this->serviceType = $entity->getProperty("serviceType") ?? "";
         $this->serializedCredential = json_decode($entity->getProperty("serializedCredential"), false, 512, JSON_THROW_ON_ERROR);
         $this->hasContractDetail = $entity->getRelationship("hasContractDetail");
     }

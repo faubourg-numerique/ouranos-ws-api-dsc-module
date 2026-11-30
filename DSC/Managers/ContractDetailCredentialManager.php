@@ -51,6 +51,37 @@ class ContractDetailCredentialManager
         return (bool) $this->entityManager->readMultiple(null, ContractDetailCredential::TYPE, $query, 1, 0);
     }
 
+    public function readForContractDetail(string $contractDetailId): array
+    {
+        $query = "hasContractDetail==" . json_encode($contractDetailId, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        return array_values(array_filter(
+            $this->readMultiple($query),
+            fn (ContractDetailCredential $credential) => $credential->hasContractDetail === $contractDetailId
+        ));
+    }
+
+    public function storePolicy(string $contractDetailId, string $credentialType, string $serviceType, string|object $policy): ContractDetailCredential
+    {
+        foreach ($this->readForContractDetail($contractDetailId) as $credential) {
+            if ($credential->credentialType === $credentialType && $credential->serviceType === $serviceType) {
+                $credential->serializedCredential = $policy;
+                $this->update($credential);
+                return $credential;
+            }
+        }
+
+        $key = hash("sha256", json_encode([$contractDetailId, $credentialType, $serviceType], JSON_THROW_ON_ERROR));
+        $credential = new ContractDetailCredential([
+            "id" => "urn:ngsi-ld:" . ContractDetailCredential::TYPE . ":{$key}",
+            "hasContractDetail" => $contractDetailId,
+            "credentialType" => $credentialType,
+            "serviceType" => $serviceType,
+            "serializedCredential" => $policy,
+        ]);
+        $this->entityManager->update($credential->toEntity(), allowCreation: true);
+        return $credential;
+    }
+
     public function update(ContractDetailCredential $credential): void
     {
         $this->entityManager->update($credential->toEntity());

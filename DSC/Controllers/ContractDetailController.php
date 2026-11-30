@@ -4,58 +4,38 @@ namespace API\Modules\DSC\Controllers;
 
 use API\Controllers\EntityController;
 use API\Enums\MimeType;
-use API\Models\ErrorInfo;
-use API\Managers\TypeManager;
+use API\Managers\ServiceManager;
 use API\Managers\WorkspaceManager;
-use API\Managers\IdentityManagerManager;
-use API\Managers\IdentityManagerGrantManager;
-use API\Modules\DataServices\Managers\DataServiceManager;
-use API\Modules\DataServices\Managers\DataServiceAccessManager;
-use API\Modules\DataServices\Managers\DataServiceActionManager;
-use API\Modules\DataServices\Managers\DataActionManager;
+use API\Models\ErrorInfo;
 use API\Modules\DSC\Managers\ContractDetailCredentialManager;
 use API\Modules\DSC\Managers\ContractDetailManager;
+use API\Modules\DSC\Managers\ContractDetailPolicyGenerator;
 use API\Modules\DSC\Managers\ContractManager;
-use API\Modules\DSC\Managers\RoleManager;
 use API\Modules\DSC\Models\ContractDetail;
-use API\StaticClasses\Validation;
 use API\StaticClasses\Utils;
-use Core\Helpers\RequestHelper;
 use Core\API;
 use Core\Controller;
-use Core\HttpRequestMethods;
 use Core\HttpResponseStatusCodes;
+use DomainException;
 
 class ContractDetailController extends Controller
 {
-    private TypeManager $typeManager;
+    private ServiceManager $serviceManager;
     private WorkspaceManager $workspaceManager;
-    private IdentityManagerManager $identityManagerManager;
-    private IdentityManagerGrantManager $identityManagerGrantManager;
-    private DataServiceManager $dataServiceManager;
-    private DataServiceAccessManager $dataServiceAccessManager;
-    private DataServiceActionManager $dataServiceActionManager;
-    private DataActionManager $dataActionManager;
     private ContractDetailCredentialManager $contractDetailCredentialManager;
     private ContractDetailManager $contractDetailManager;
     private ContractManager $contractManager;
-    private RoleManager $roleManager;
+    private ContractDetailPolicyGenerator $policyGenerator;
 
     public function __construct()
     {
         global $systemEntityManager;
-        $this->typeManager = new TypeManager($systemEntityManager);
+        $this->serviceManager = new ServiceManager($systemEntityManager);
         $this->workspaceManager = new WorkspaceManager($systemEntityManager);
-        $this->identityManagerManager = new IdentityManagerManager($systemEntityManager);
-        $this->identityManagerGrantManager = new IdentityManagerGrantManager($systemEntityManager);
-        $this->dataServiceManager = new DataServiceManager($systemEntityManager);
-        $this->dataServiceAccessManager = new DataServiceAccessManager($systemEntityManager);
-        $this->dataServiceActionManager = new DataServiceActionManager($systemEntityManager);
-        $this->dataActionManager = new DataActionManager($systemEntityManager);
         $this->contractDetailCredentialManager = new ContractDetailCredentialManager($systemEntityManager);
         $this->contractDetailManager = new ContractDetailManager($systemEntityManager);
         $this->contractManager = new ContractManager($systemEntityManager);
-        $this->roleManager = new RoleManager($systemEntityManager);
+        $this->policyGenerator = new ContractDetailPolicyGenerator($systemEntityManager);
     }
 
     public function index(string $workspaceId): void
@@ -166,271 +146,49 @@ class ContractDetailController extends Controller
 
     public function synchronize(string $workspaceId, string $id): void
     {
-        $errorInfo = new ErrorInfo();
-
-        $workspace = $this->workspaceManager->readOne($workspaceId);
-
-        if (!$workspace->hasIdentityManager || !$workspace->hasIdentityManagerGrant) {
-            $errorInfo->title = "An identity manager and/or an identity manager grant have not been defined in the workspace";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_BAD_REQUEST);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
+        $data = API::request()->getDecodedJsonBody();
+        $credentialType = $data["credentialType"] ?? null;
+        $serviceType = $data["serviceType"] ?? null;
+        if (!in_array($credentialType, ["Rego", "ODRL"], true) || !in_array($serviceType, ["WoT", "NGSI-LD"], true)) {
+            $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "Choose Rego or ODRL and WoT or NGSI-LD");
         }
 
-        $identityManager = $this->identityManagerManager->readOne($workspace->hasIdentityManager);
-        $identityManagerGrant = $this->identityManagerGrantManager->readOne($workspace->hasIdentityManagerGrant);
-
-        if ($identityManagerGrant->grantType !== "password") {
-            $errorInfo->title = "The grant type of the identity manager of the workspace must be set to password";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_BAD_REQUEST);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
+        $workspace = $this->workspaceManager->readOne($workspaceId);
+        if (!$this->contractDetailManager->belongsToWorkspace($id, $workspace->id)) {
+            $this->policyError(HttpResponseStatusCodes::HTTP_NOT_FOUND, "Contract detail not found in this workspace");
         }
 
         $contractDetail = $this->contractDetailManager->readOne($id);
         $contract = $this->contractManager->readOne($contractDetail->hasContract);
-        $role = $this->roleManager->readOne($contractDetail->hasRole);
-
-        if (!$contract->scopeType || !$contractDetail->scopeType || !$contract->scopeEntity || !$contractDetail->scopeEntity) {
-            $errorInfo->title = "The scope of the contract or contract details is not correctly defined";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_BAD_REQUEST);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
+        if ($contract->hasWorkspace !== $workspace->id) {
+            $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "The contract does not belong to this workspace");
         }
 
-        $query = "hasRole==\"{$role->id}\"";
-        $dataServiceAccesses = $this->dataServiceAccessManager->readMultiple($query);
-
-        $contractScopeType = $this->typeManager->readOne($contract->scopeType);
-        $contractDetailScopeType = $this->typeManager->readOne($contractDetail->scopeType);
-
-        $entityController = new EntityController();
-        $entityManager = $entityController->buildEntityManager($workspace);
-
-        $contractScopeEntity = $entityManager->readOne($contract->scopeEntity);
-        $contractDetailScopeEntity = $entityManager->readOne($contractDetail->scopeEntity);
-
-        if (!$contractScopeType->scopeName || !$contractDetailScopeType->scopeName) {
-            $errorInfo->title = "The scope name of the scope type of the contract or contract detail has not been defined";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_BAD_REQUEST);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
-        }
-
-        if (!$contractScopeEntity->getProperty("name") || !$contractDetailScopeEntity->getProperty("name")) {
-            $errorInfo->title = "A name is missing from scope entities";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_BAD_REQUEST);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
-        }
-
-        $idm = new \GuzzleHttp\Client([
-            "base_uri" => $identityManager->getUrl(),
-            "timeout"  => $_ENV["REQUESTS_TIMEOUT"]
-        ]);
-
-        $errorInfo->details[] = "Requesting an access token to the Keyrock API…";
-
-        $response = null;
         try {
-            $response = $idm->post("v1/auth/tokens", [
-                "json" => [
-                    "name" => $identityManagerGrant->username,
-                    "password" => $identityManagerGrant->password
-                ]
-            ]);
-        } catch(\Exception $exception) {
-            $errorInfo->title = "Failed to obtain an access token from Keyrock";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_INTERNAL_SERVER_ERROR);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
-        }
-
-        if (!$response->hasHeader("X-Subject-Token")) {
-            $errorInfo->title = "Failed to obtain an access token from Keyrock";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_BAD_REQUEST);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
-        }
-
-        $accessToken = $response->getHeader("X-Subject-Token");
-
-        $idm = new \GuzzleHttp\Client([
-            "base_uri" => $identityManager->getUrl(),
-            "timeout"  => $_ENV["REQUESTS_TIMEOUT"],
-            "headers" => [
-                "X-Auth-Token" => $accessToken
-            ]
-        ]);
-
-        $errorInfo->details[] = "Requesting the roles for the '{$identityManagerGrant->clientId}' application…";
-
-        $response = null;
-        try {
-            $response = $idm->get("v1/applications/{$identityManagerGrant->clientId}/roles");
-        } catch(\Exception $exception) {
-            $errorInfo->title = "Failed to obtain the roles for the '{$identityManagerGrant->clientId}' application";
-
-            API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_INTERNAL_SERVER_ERROR);
-            API::response()->setHeader("Content-Type", MimeType::Json->value);
-            API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-            API::response()->send();
-        }
-
-        $data = json_decode($response->getBody(), true);
-        $roles = $data["roles"];
-
-        $errorInfo->details[] = "Looking for the role with the name '{$contractDetail->roleScopeName}'…";
-
-        $roleId = null;
-        foreach ($roles as $role) {
-            if ($role["name"] === $contractDetail->roleScopeName) {
-                $roleId = $role["id"];
-                break;
-            }
-        }
-
-        if (!$roleId) {
-            $errorInfo->details[] = "Role with name '{$contractDetail->roleScopeName}' not found, creating this role…";
-
-            $response = null;
-            try {
-                $response = $idm->post("v1/applications/{$identityManagerGrant->clientId}/roles", [
-                    "json" => [
-                        "role" => [
-                            "name" => $contractDetail->roleScopeName
-                        ]
-                    ]
-                ]);
-            } catch(\Exception $exception) {
-                $errorInfo->title = "Failed to obtain the roles for the '{$identityManagerGrant->clientId}' application";
-
-                API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_INTERNAL_SERVER_ERROR);
-                API::response()->setHeader("Content-Type", MimeType::Json->value);
-                API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
-                API::response()->send();
-            }
-
-            $data = json_decode($response->getBody(), true);
-            $role = $data["role"];
-            $roleId = $role["id"];
-        } else {
-            $errorInfo->details[] = "Role with name '{$contractDetail->roleScopeName}' found '{$roleId}', skipping…";
-        }
-
-        $errorInfo->details[] = "Requesting the permissions assigned to the '{$roleId}' role…";
-
-        $response = null;
-        try {
-            $response = $idm->get("v1/applications/{$identityManagerGrant->clientId}/roles/{$roleId}/permissions");
-        } catch(\Exception $exception) {
-            $errorInfo->title = "Failed to obtain the permissions assigned to the '{$roleId}' role";
-        }
-        if ($response) {
-            $data = json_decode($response->getBody(), true);
-            $permissions = $data["role_permission_assignments"];
-
-            if ($permissions) {
-                $errorInfo->details[] = count($permissions) . " permission(s) found, removing…";
-
-                foreach ($permissions as $permission) {
-                    $errorInfo->details[] = "Removing '{$permission["id"]}' permission…";
-
-                    try {
-                        $idm->delete("v1/applications/{$identityManagerGrant->clientId}/permissions/{$permission["id"]}");
-                    } catch(\Exception $exception) {
-                        $errorInfo->details[] = "❌ Failed to remove the '{$permission["id"]}' permission";
-                    }
-                }
+            if ($credentialType === "Rego") {
+                $clientId = $serviceType === "WoT" ? "ouranos-ws-wot" : $this->serviceManager->readOne($workspace->hasService)->clientId;
+                $policy = $this->policyGenerator->generateRego($contract, $contractDetail, $clientId);
             } else {
-                $errorInfo->details[] = "No permission found, skipping…";
+                $entityManager = $serviceType === "WoT" ? (new EntityController())->buildEntityManager($workspace) : null;
+                $policy = $this->policyGenerator->generateOdrl($contract, $contractDetail, $serviceType, $entityManager);
             }
+        } catch (DomainException $exception) {
+            $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, $exception->getMessage());
         }
-
-        $baseEndpoint = "/{$contractScopeType->scopeName}/{$contract->scopeEntity}/{$contractDetailScopeType->scopeName}/{$contractDetail->scopeEntity}";
-
-        foreach ($dataServiceAccesses as $dataServiceAccess) {
-            $dataService = $this->dataServiceManager->readOne($dataServiceAccess->hasDataService);
-            $type = $this->typeManager->readOne($dataService->hasEntityType);
-
-            if (!$type->scopeName) {
-                $errorInfo->details[] = "❌ A scope name is missing for the '{$type->name}' type";
-                continue;
-            }
-
-            $query = "hasDataService==\"{$dataService->id}\"";
-            $dataServiceActions = $this->dataServiceActionManager->readMultiple($query);
-
-            foreach ($dataServiceActions as $dataServiceAction) {
-                $dataAction = $this->dataActionManager->readOne($dataServiceAction->hasDataAction);
-
-                if ($dataAction->name === "GET") {
-                    $data = [
-                        "permission" => [
-                            "name" => "{$dataAction->name} {$contractScopeEntity->getProperty("name")} {$contractDetailScopeEntity->getProperty("name")} {$type->scopeName}",
-                            "description" => "{$dataAction->name} {$contractScopeEntity->getProperty("name")} {$contractDetailScopeEntity->getProperty("name")} {$type->scopeName}",
-                            "action" => $dataAction->name,
-                            "resource" => $baseEndpoint . '/' . $type->scopeName,
-                            "is_regex" => false
-                        ]
-                    ];
-                } else {
-                    $data = [
-                        "permission" => [
-                            "name" => "{$dataAction->name} {$contractScopeEntity->getProperty("name")} {$contractDetailScopeEntity->getProperty("name")} {$type->scopeName}",
-                            "description" => "{$dataAction->name} {$contractScopeEntity->getProperty("name")} {$contractDetailScopeEntity->getProperty("name")} {$type->scopeName}",
-                            "action" => $dataAction->name,
-                            "resource" => '^' . $baseEndpoint . '/' . $type->scopeName . '/(.*)$',
-                            "is_regex" => true
-                        ]
-                    ];
-                }
-
-                $errorInfo->details[] = "Creating a permission with the name '{$data["permission"]["name"]}'…";
-
-                $response = null;
-                try {
-                    $response = $idm->post("v1/applications/{$identityManagerGrant->clientId}/permissions", [
-                        "json" => $data
-                    ]);
-                } catch(\Exception $exception) {
-                    $errorInfo->details[] = "❌ Failed to create the permission with the name '{$data["permission"]["name"]}'";
-                    continue;
-                }
-
-                $data = json_decode($response->getBody(), true);
-                $permission = $data["permission"];
-
-                $errorInfo->details[] = "Assigning the '{$permission["id"]}' permission with the name '{$permission["name"]}' to the '{$roleId}' role…";
-
-                try {
-                    $idm->put("v1/applications/{$identityManagerGrant->clientId}/roles/{$roleId}/permissions/{$permission["id"]}", [
-                        "headers" => [
-                            "Content-Type" => "application/json"
-                        ]
-                    ]);
-                } catch(\Exception $exception) {
-                    $errorInfo->details[] = "❌ Failed to assign the '{$permission["id"]}' permission with the name '{$permission["name"]}' to the '{$roleId}' role";
-                    continue;
-                }
-            }
-        }
+        $credential = $this->contractDetailCredentialManager->storePolicy($contractDetail->id, $credentialType, $serviceType, $policy);
 
         API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_OK);
+        API::response()->setHeader("Content-Type", MimeType::Json->value);
+        API::response()->setJsonBody($credential, JSON_UNESCAPED_SLASHES);
+        API::response()->send();
+    }
+
+    private function policyError(int $statusCode, string $title): never
+    {
+        $errorInfo = new ErrorInfo();
+        $errorInfo->title = $title;
+
+        API::response()->setStatusCode($statusCode);
         API::response()->setHeader("Content-Type", MimeType::Json->value);
         API::response()->setJsonBody($errorInfo, JSON_UNESCAPED_SLASHES);
         API::response()->send();

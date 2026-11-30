@@ -32,6 +32,14 @@ class ContractDetailCredentialController extends Controller
     public function index(string $workspaceId): void
     {
         $workspace = $this->workspaceManager->readOne($workspaceId);
+        $contractDetailId = API::request()->getUrlQueryParameter("hasContractDetail");
+        if ($contractDetailId !== null) {
+            if (!is_string($contractDetailId) || !$this->contractDetailManager->belongsToWorkspace($contractDetailId, $workspace->id)) {
+                $this->error(HttpResponseStatusCodes::HTTP_NOT_FOUND, "Contract detail not found in this workspace");
+            }
+            $this->respond(HttpResponseStatusCodes::HTTP_OK, $this->credentialManager->readForContractDetail($contractDetailId));
+        }
+
         $query = "hasWorkspace==" . json_encode($workspace->id, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
         $contractDetails = $this->contractDetailManager->readMultiple($query, true);
 
@@ -71,7 +79,8 @@ class ContractDetailCredentialController extends Controller
     public function update(string $workspaceId, string $id): void
     {
         $credential = $this->readCredential($workspaceId, $id);
-        $credential->update($this->readCredentialData($workspaceId));
+        $data = $this->readCredentialData($workspaceId) + ["serviceType" => $credential->serviceType];
+        $credential->update($data);
         $this->credentialManager->update($credential);
 
         $this->respond(HttpResponseStatusCodes::HTTP_OK, $credential);
@@ -104,11 +113,12 @@ class ContractDetailCredentialController extends Controller
         $contractDetailId = $data["hasContractDetail"] ?? null;
         if (
             !is_string($data["credentialType"] ?? null) ||
+            (array_key_exists("serviceType", $data) && !is_string($data["serviceType"])) ||
             !(is_string($serializedCredential) || $serializedCredential instanceof stdClass) ||
             !is_string($contractDetailId) ||
             !str_starts_with($contractDetailId, "urn:ngsi-ld:" . ContractDetail::TYPE . ":")
         ) {
-            $this->error(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "Expected credentialType, serializedCredential and a valid hasContractDetail");
+            $this->error(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "Expected credentialType, serializedCredential, a valid hasContractDetail and a string when serviceType is supplied");
         }
 
         if (!$this->contractDetailManager->belongsToWorkspace($contractDetailId, $workspaceId)) {

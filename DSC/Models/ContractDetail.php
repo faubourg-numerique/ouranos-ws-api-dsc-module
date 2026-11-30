@@ -16,9 +16,9 @@ class ContractDetail extends Model
     public string $hasRole;
     public string $hasContract;
     public string $hasWorkspace;
-    public ?string $scopeType;
-    public ?string $scopeEntity;
-    public ?string $roleScopeName;
+    public ?string $scopeType = null;
+    public ?string $scopeEntity = null;
+    public ?string $roleScopeName = null;
 
     public function toEntity(): Entity
     {
