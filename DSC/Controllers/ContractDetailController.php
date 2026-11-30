@@ -4,7 +4,6 @@ namespace API\Modules\DSC\Controllers;
 
 use API\Controllers\EntityController;
 use API\Enums\MimeType;
-use API\Managers\ServiceManager;
 use API\Managers\WorkspaceManager;
 use API\Models\ErrorInfo;
 use API\Modules\DSC\Managers\ContractDetailCredentialManager;
@@ -20,7 +19,6 @@ use DomainException;
 
 class ContractDetailController extends Controller
 {
-    private ServiceManager $serviceManager;
     private WorkspaceManager $workspaceManager;
     private ContractDetailCredentialManager $contractDetailCredentialManager;
     private ContractDetailManager $contractDetailManager;
@@ -30,7 +28,6 @@ class ContractDetailController extends Controller
     public function __construct()
     {
         global $systemEntityManager;
-        $this->serviceManager = new ServiceManager($systemEntityManager);
         $this->workspaceManager = new WorkspaceManager($systemEntityManager);
         $this->contractDetailCredentialManager = new ContractDetailCredentialManager($systemEntityManager);
         $this->contractDetailManager = new ContractDetailManager($systemEntityManager);
@@ -152,6 +149,9 @@ class ContractDetailController extends Controller
         if (!in_array($credentialType, ["Rego", "ODRL"], true) || !in_array($serviceType, ["WoT", "NGSI-LD"], true)) {
             $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "Choose Rego or ODRL and WoT or NGSI-LD");
         }
+        if ($credentialType === "ODRL" && $serviceType !== "NGSI-LD") {
+            $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "ODRL policy generation is available for NGSI-LD only");
+        }
 
         $workspace = $this->workspaceManager->readOne($workspaceId);
         if (!$this->contractDetailManager->belongsToWorkspace($id, $workspace->id)) {
@@ -166,11 +166,10 @@ class ContractDetailController extends Controller
 
         try {
             if ($credentialType === "Rego") {
-                $clientId = $serviceType === "WoT" ? "ouranos-ws-wot" : $this->serviceManager->readOne($workspace->hasService)->clientId;
-                $policy = $this->policyGenerator->generateRego($contract, $contractDetail, $clientId);
-            } else {
                 $entityManager = $serviceType === "WoT" ? (new EntityController())->buildEntityManager($workspace) : null;
-                $policy = $this->policyGenerator->generateOdrl($contract, $contractDetail, $serviceType, $entityManager);
+                $policy = $this->policyGenerator->generateRego($contract, $contractDetail, $entityManager);
+            } else {
+                $policy = $this->policyGenerator->generateOdrl($contract, $contractDetail);
             }
         } catch (DomainException $exception) {
             $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, $exception->getMessage());

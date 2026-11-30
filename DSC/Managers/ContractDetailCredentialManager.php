@@ -4,6 +4,7 @@ namespace API\Modules\DSC\Managers;
 
 use API\Managers\EntityManager;
 use API\Modules\DSC\Models\ContractDetailCredential;
+use API\StaticClasses\Utils;
 
 class ContractDetailCredentialManager
 {
@@ -70,9 +71,9 @@ class ContractDetailCredentialManager
             }
         }
 
-        $key = hash("sha256", json_encode([$contractDetailId, $credentialType, $serviceType], JSON_THROW_ON_ERROR));
+        $name = $contractDetailId . "/credentials/" . rawurlencode($credentialType) . "/" . rawurlencode($serviceType);
         $credential = new ContractDetailCredential([
-            "id" => "urn:ngsi-ld:" . ContractDetailCredential::TYPE . ":{$key}",
+            "id" => Utils::generateUniqueNgsiLdUrn(ContractDetailCredential::TYPE, $name),
             "hasContractDetail" => $contractDetailId,
             "credentialType" => $credentialType,
             "serviceType" => $serviceType,
