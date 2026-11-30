@@ -71,15 +71,14 @@ class ContractDetailCredentialManager
             }
         }
 
-        $name = $contractDetailId . "/credentials/" . rawurlencode($credentialType) . "/" . rawurlencode($serviceType);
         $credential = new ContractDetailCredential([
-            "id" => Utils::generateUniqueNgsiLdUrn(ContractDetailCredential::TYPE, $name),
+            "id" => Utils::generateUniqueNgsiLdUrn(ContractDetailCredential::TYPE),
             "hasContractDetail" => $contractDetailId,
             "credentialType" => $credentialType,
             "serviceType" => $serviceType,
             "serializedCredential" => $policy,
         ]);
-        $this->entityManager->update($credential->toEntity(), allowCreation: true);
+        $this->create($credential);
         return $credential;
     }
 

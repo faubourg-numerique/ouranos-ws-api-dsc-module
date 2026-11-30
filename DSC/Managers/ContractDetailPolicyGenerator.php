@@ -5,6 +5,7 @@ namespace API\Modules\DSC\Managers;
 use API\Managers\EntityManager;
 use API\Managers\PropertyManager;
 use API\Managers\TypeManager;
+use API\Models\Entity;
 use API\Modules\DSC\Models\Contract;
 use API\Modules\DSC\Models\ContractDetail;
 use API\Modules\DataServices\Managers\DataActionManager;
@@ -37,7 +38,7 @@ class ContractDetailPolicyGenerator
         $this->propertyManager = new PropertyManager($entityManager);
     }
 
-    public function generateRego(Contract $contract, ContractDetail $detail, ?EntityManager $woTEntityManager = null): string
+    public function generateRego(Contract $contract, ContractDetail $detail, EntityManager $woTEntityManager): string
     {
         if ($contract->validToTime <= $contract->validFromTime) {
             throw new DomainException("The contract must have a valid time interval");
@@ -47,32 +48,18 @@ class ContractDetailPolicyGenerator
             throw new DomainException("The contract detail must reference a named role in this workspace");
         }
 
-        $path = "/ngsi-ld/v1/entities";
-        if ($woTEntityManager !== null) {
-            if (!$contract->scopeEntity) {
-                throw new DomainException("Set a scope entity on the contract to generate a WoT policy");
-            }
-            $scopeEntity = $woTEntityManager->readOne($contract->scopeEntity);
-            $wotUrl = $scopeEntity->getProperty("wotUrl");
-            $url = is_string($wotUrl) ? parse_url($wotUrl) : false;
-            $path = rtrim(rawurldecode($url["path"] ?? ""), "/");
-            if (empty($url["host"]) || !in_array(strtolower($url["scheme"] ?? ""), ["http", "https"], true) || $path === "") {
-                throw new DomainException("The contract scope entity must have a wotUrl with an HTTP or HTTPS path");
-            }
+        if (!$contract->scopeEntity) {
+            throw new DomainException("Set a scope entity on the contract to generate a WoT policy");
         }
-
-        $methods = [];
-        foreach ($this->readRoleAccesses($detail) as [, , $serviceMethods]) {
-            $methods = array_merge($methods, $serviceMethods);
+        $scopeEntity = $woTEntityManager->readOne($contract->scopeEntity);
+        $wotUrl = $scopeEntity->getProperty("wotUrl");
+        $url = is_string($wotUrl) ? parse_url($wotUrl) : false;
+        $path = rtrim(rawurldecode($url["path"] ?? ""), "/");
+        if (empty($url["host"]) || !in_array(strtolower($url["scheme"] ?? ""), ["http", "https"], true) || $path === "") {
+            throw new DomainException("The contract scope entity must have a wotUrl with an HTTP or HTTPS path");
         }
-        $methods = array_values(array_unique($methods));
-        if (!$methods) {
-            throw new DomainException("The role does not grant any HTTP methods for the selected API");
-        }
-        $methodCondition = count($methods) === 1
-            ? "== " . json_encode($methods[0], JSON_THROW_ON_ERROR)
-            : "in " . json_encode($methods, JSON_THROW_ON_ERROR);
-        $pathPrefix = json_encode($path . "/", JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $permissions = $this->readWoTPermissions($detail, $path, $scopeEntity);
+        $regoPermissions = json_encode($permissions, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
         $roleName = json_encode($role->name, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         return <<<REGO
         package system
@@ -83,6 +70,8 @@ class ContractDetailPolicyGenerator
 
         main := {"allow": allow}
 
+        permissions := {$regoPermissions}
+
         allow if {
             access_token := input.request.headers["x-access-token"]
             [_, payload, _] := io.jwt.decode(access_token)
@@ -92,11 +81,29 @@ class ContractDetailPolicyGenerator
             now := time.now_ns() / 1000000000
             now >= {$contract->validFromTime}
             now < {$contract->validToTime}
-            input.request.method {$methodCondition}
-            startswith(concat("", [input.request.path, "/"]), {$pathPrefix})
+            some permission in permissions
+            input.request.method in permission.methods
+            input.request.path == permission.path
         }
 
         REGO;
+    }
+
+    private function readWoTPermissions(ContractDetail $detail, string $path, Entity $scopeEntity): array
+    {
+        $commands = (array) $scopeEntity->getProperty("commands");
+        $permissions = [];
+        foreach ($this->readRoleAccesses($detail, includeAllMethods: true) as [, $query, $methods]) {
+            foreach ($this->readPropertyNames($query) as $name) {
+                $isAction = in_array($name, $commands, true);
+                if (!$isAction && !$scopeEntity->propertyExists($name)) {
+                    continue;
+                }
+                $resource = $isAction ? "actions" : "properties";
+                $permissions[] = ["path" => "{$path}/{$resource}/{$name}", "methods" => $methods];
+            }
+        }
+        return $permissions;
     }
 
     public function generateOdrl(Contract $contract, ContractDetail $detail): object
@@ -108,11 +115,10 @@ class ContractDetailPolicyGenerator
 
         $permissions = [];
         foreach ($this->readRoleAccesses($detail) as [$type, $query, $methods]) {
-            $propertyIds = array_column($this->dataServicePropertyManager->readMultiple($query), "hasProperty");
-            $attributes = [];
-            foreach ($propertyIds as $propertyId) {
-                $attributes[] = $this->propertyManager->readOne($propertyId)->name;
+            if (!$methods) {
+                continue;
             }
+            $attributes = $this->readPropertyNames($query);
             foreach ($methods as $method) {
                 $permissions[] = ["method" => $method, "type" => $type->name, "scopes" => $scopes, "attributes" => $attributes];
             }
@@ -124,7 +130,16 @@ class ContractDetailPolicyGenerator
         return $this->toOdrl($contract, $detail, $permissions);
     }
 
-    private function readRoleAccesses(ContractDetail $detail): iterable
+    private function readPropertyNames(string $query): array
+    {
+        $names = [];
+        foreach ($this->dataServicePropertyManager->readMultiple($query) as $property) {
+            $names[] = $this->propertyManager->readOne($property->hasProperty)->name;
+        }
+        return $names;
+    }
+
+    private function readRoleAccesses(ContractDetail $detail, bool $includeAllMethods = false): iterable
     {
         $workspaceQuery = "hasWorkspace==" . json_encode($detail->hasWorkspace, JSON_THROW_ON_ERROR);
         $query = $workspaceQuery . ";hasRole==" . json_encode($detail->hasRole, JSON_THROW_ON_ERROR);
@@ -143,10 +158,10 @@ class ContractDetailPolicyGenerator
                     $actions[] = $dataActions[$action->hasDataAction]->name;
                 }
             }
-            $methods = array_values(array_intersect(["GET", "POST", "PUT", "PATCH", "DELETE"], $actions));
-            if ($methods) {
-                yield [$type, $query, $methods];
-            }
+            $methods = $includeAllMethods
+                ? array_values(array_unique($actions))
+                : array_values(array_intersect(["GET", "POST", "PUT", "PATCH", "DELETE"], $actions));
+            yield [$type, $query, $methods];
         }
     }
 

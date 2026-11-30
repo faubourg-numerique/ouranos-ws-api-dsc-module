@@ -149,6 +149,9 @@ class ContractDetailController extends Controller
         if (!in_array($credentialType, ["Rego", "ODRL"], true) || !in_array($serviceType, ["WoT", "NGSI-LD"], true)) {
             $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "Choose Rego or ODRL and WoT or NGSI-LD");
         }
+        if ($credentialType === "Rego" && $serviceType !== "WoT") {
+            $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "Rego policy generation is available for WoT only");
+        }
         if ($credentialType === "ODRL" && $serviceType !== "NGSI-LD") {
             $this->policyError(HttpResponseStatusCodes::HTTP_BAD_REQUEST, "ODRL policy generation is available for NGSI-LD only");
         }
@@ -166,7 +169,7 @@ class ContractDetailController extends Controller
 
         try {
             if ($credentialType === "Rego") {
-                $entityManager = $serviceType === "WoT" ? (new EntityController())->buildEntityManager($workspace) : null;
+                $entityManager = (new EntityController())->buildEntityManager($workspace);
                 $policy = $this->policyGenerator->generateRego($contract, $contractDetail, $entityManager);
             } else {
                 $policy = $this->policyGenerator->generateOdrl($contract, $contractDetail);
