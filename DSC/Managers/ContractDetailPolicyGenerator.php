@@ -2,6 +2,7 @@
 
 namespace API\Modules\DSC\Managers;
 
+use API\Enums\NgsiLdAttributeType;
 use API\Managers\EntityManager;
 use API\Managers\PropertyManager;
 use API\Managers\TypeManager;
@@ -48,17 +49,10 @@ class ContractDetailPolicyGenerator
             throw new DomainException("The contract detail must reference a named role in this workspace");
         }
 
-        if (!$contract->scopeEntity) {
-            throw new DomainException("Set a scope entity on the contract to generate a WoT policy");
+        if (!$detail->scopeEntity) {
+            throw new DomainException("Set a scope entity on the contract detail to generate a WoT policy");
         }
-        $scopeEntity = $woTEntityManager->readOne($contract->scopeEntity);
-        $wotUrl = $scopeEntity->getProperty("wotUrl");
-        $url = is_string($wotUrl) ? parse_url($wotUrl) : false;
-        $path = rtrim(rawurldecode($url["path"] ?? ""), "/");
-        if (empty($url["host"]) || !in_array(strtolower($url["scheme"] ?? ""), ["http", "https"], true) || $path === "") {
-            throw new DomainException("The contract scope entity must have a wotUrl with an HTTP or HTTPS path");
-        }
-        $permissions = $this->readWoTPermissions($detail, $path, $scopeEntity);
+        $permissions = $this->readWoTPermissions($detail, $woTEntityManager);
         $regoPermissions = json_encode($permissions, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
         $roleName = json_encode($role->name, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         return <<<REGO
@@ -83,24 +77,85 @@ class ContractDetailPolicyGenerator
             now < {$contract->validToTime}
             some permission in permissions
             input.request.method in permission.methods
-            input.request.path == permission.path
+            input.request.path in permission.paths
         }
 
         REGO;
     }
 
-    private function readWoTPermissions(ContractDetail $detail, string $path, Entity $scopeEntity): array
+    private function readScopedWoTObjects(EntityManager $entityManager, string $type, string $scopeEntityId): array
     {
-        $commands = (array) $scopeEntity->getProperty("commands");
+        $objects = [];
+        foreach ($entityManager->readMultiple(type: $type) as $entity) {
+            if (!$this->hasRelationshipTo($entity, $scopeEntityId)) {
+                continue;
+            }
+
+            $wotUrl = $entity->getProperty("wotUrl");
+            $url = is_string($wotUrl) ? parse_url($wotUrl) : false;
+            if (empty($url["host"]) || !in_array(strtolower($url["scheme"] ?? ""), ["http", "https"], true)) {
+                continue;
+            }
+
+            $objectId = rawurldecode(basename(rtrim($url["path"] ?? "", "/")));
+            if (!in_array($objectId, ["", ".", ".."], true) && !str_contains($objectId, "/")) {
+                $objects[] = [$objectId, $entity];
+            }
+        }
+        return $objects;
+    }
+
+    private function hasRelationshipTo(Entity $entity, string $scopeEntityId): bool
+    {
+        foreach ($entity as $attribute) {
+            if (!is_array($attribute)) {
+                continue;
+            }
+            foreach (array_is_list($attribute) ? $attribute : [$attribute] as $instance) {
+                if (($instance["type"] ?? null) === NgsiLdAttributeType::Relationship->value &&
+                    in_array($scopeEntityId, (array) ($instance["object"] ?? null), true)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private function readWoTPermissions(ContractDetail $detail, EntityManager $entityManager): array
+    {
+        $objectsByType = [];
         $permissions = [];
-        foreach ($this->readRoleAccesses($detail, includeAllMethods: true) as [, $query, $methods]) {
+        foreach ($this->readRoleAccesses($detail) as [$type, $query, $actions, $dataServiceId]) {
+            if (!$actions) {
+                continue;
+            }
+
+            $isCommand = in_array("COMMAND", $actions, true);
+            if ($isCommand && count($actions) > 1) {
+                throw new DomainException("DataService {$dataServiceId} cannot combine COMMAND with other actions");
+            }
+
+            $objects = $objectsByType[$type->name] ??= $this->readScopedWoTObjects($entityManager, $type->name, $detail->scopeEntity);
+            if (!$objects) {
+                continue;
+            }
+
+            $resource = $isCommand ? "actions" : "properties";
+            $methods = $isCommand ? ["POST"] : $actions;
+
             foreach ($this->readPropertyNames($query) as $name) {
-                $isAction = in_array($name, $commands, true);
-                if (!$isAction && !$scopeEntity->propertyExists($name)) {
+                $objectIds = [];
+                foreach ($objects as [$objectId, $entity]) {
+                    if ($entity->propertyExists($name)) {
+                        $objectIds[$objectId] = $objectId;
+                    }
+                }
+                if (!$objectIds) {
                     continue;
                 }
-                $resource = $isAction ? "actions" : "properties";
-                $permissions[] = ["path" => "{$path}/{$resource}/{$name}", "methods" => $methods];
+
+                $paths = array_map(fn (string $id) => "/{$id}/{$resource}/{$name}", array_values($objectIds));
+                $permissions[] = ["paths" => $paths, "methods" => $methods];
             }
         }
         return $permissions;
@@ -114,7 +169,8 @@ class ContractDetailPolicyGenerator
         $scopes = array_values(array_unique(array_filter([$contract->scopeEntity, $detail->scopeEntity])));
 
         $permissions = [];
-        foreach ($this->readRoleAccesses($detail) as [$type, $query, $methods]) {
+        foreach ($this->readRoleAccesses($detail) as [$type, $query, $actions]) {
+            $methods = array_intersect(["GET", "POST", "PUT", "PATCH", "DELETE"], $actions);
             if (!$methods) {
                 continue;
             }
@@ -139,7 +195,7 @@ class ContractDetailPolicyGenerator
         return $names;
     }
 
-    private function readRoleAccesses(ContractDetail $detail, bool $includeAllMethods = false): iterable
+    private function readRoleAccesses(ContractDetail $detail): iterable
     {
         $workspaceQuery = "hasWorkspace==" . json_encode($detail->hasWorkspace, JSON_THROW_ON_ERROR);
         $query = $workspaceQuery . ";hasRole==" . json_encode($detail->hasRole, JSON_THROW_ON_ERROR);
@@ -158,10 +214,7 @@ class ContractDetailPolicyGenerator
                     $actions[] = $dataActions[$action->hasDataAction]->name;
                 }
             }
-            $methods = $includeAllMethods
-                ? array_values(array_unique($actions))
-                : array_values(array_intersect(["GET", "POST", "PUT", "PATCH", "DELETE"], $actions));
-            yield [$type, $query, $methods];
+            yield [$type, $query, array_values(array_unique($actions)), $service->id];
         }
     }
 
