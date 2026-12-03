@@ -130,20 +130,23 @@ class ContractDetailPolicyGenerator
                 continue;
             }
 
-            $isCommand = in_array("COMMAND", $actions, true);
-            if ($isCommand && count($actions) > 1) {
+            $hasCommandAction = in_array("COMMAND", $actions, true);
+            if ($hasCommandAction && count($actions) > 1) {
                 throw new DomainException("DataService {$dataServiceId} cannot combine COMMAND with other actions");
             }
 
-            $objects = $objectsByType[$type->name] ??= $this->readScopedWoTObjects($entityManager, $type->name, $detail->scopeEntity);
-            if (!$objects) {
-                continue;
-            }
+            foreach ($this->readProperties($query) as $property) {
+                if ($property->command && in_array($property->commandType, ["status", "result"], true)) {
+                    continue;
+                }
 
-            $resource = $isCommand ? "actions" : "properties";
-            $methods = $isCommand ? ["POST"] : $actions;
+                $isWoTAction = $property->command && $property->commandType === "request";
+                if ($isWoTAction !== $hasCommandAction || ($property->command && !$isWoTAction)) {
+                    throw new DomainException("DataService {$dataServiceId} has actions incompatible with the command metadata of property {$property->name}");
+                }
 
-            foreach ($this->readPropertyNames($query) as $name) {
+                $objects = $objectsByType[$type->name] ??= $this->readScopedWoTObjects($entityManager, $type->name, $detail->scopeEntity);
+                $name = $property->name;
                 $objectIds = [];
                 foreach ($objects as [$objectId, $entity]) {
                     if ($entity->propertyExists($name)) {
@@ -154,6 +157,8 @@ class ContractDetailPolicyGenerator
                     continue;
                 }
 
+                $resource = $isWoTAction ? "actions" : "properties";
+                $methods = $isWoTAction ? ["POST"] : $actions;
                 $paths = array_map(fn (string $id) => "/{$id}/{$resource}/{$name}", array_values($objectIds));
                 $permissions[] = ["paths" => $paths, "methods" => $methods];
             }
@@ -174,7 +179,7 @@ class ContractDetailPolicyGenerator
             if (!$methods) {
                 continue;
             }
-            $attributes = $this->readPropertyNames($query);
+            $attributes = array_column($this->readProperties($query), "name");
             foreach ($methods as $method) {
                 $permissions[] = ["method" => $method, "type" => $type->name, "scopes" => $scopes, "attributes" => $attributes];
             }
@@ -186,13 +191,13 @@ class ContractDetailPolicyGenerator
         return $this->toOdrl($contract, $detail, $permissions);
     }
 
-    private function readPropertyNames(string $query): array
+    private function readProperties(string $query): array
     {
-        $names = [];
+        $properties = [];
         foreach ($this->dataServicePropertyManager->readMultiple($query) as $property) {
-            $names[] = $this->propertyManager->readOne($property->hasProperty)->name;
+            $properties[] = $this->propertyManager->readOne($property->hasProperty);
         }
-        return $names;
+        return $properties;
     }
 
     private function readRoleAccesses(ContractDetail $detail): iterable
