@@ -43,12 +43,6 @@ class ContractDetailManager
         return $contractDetails;
     }
 
-    public function belongsToWorkspace(string $id, string $workspaceId): bool
-    {
-        $entities = $this->entityManager->readMultiple($id, ContractDetail::TYPE, limit: 1, offset: 0);
-        return isset($entities[0]) && $entities[0]->getId() === $id && $entities[0]->getRelationship("hasWorkspace") === $workspaceId;
-    }
-
     public function update(ContractDetail $contractDetail): void
     {
         $entity = $contractDetail->toEntity();
