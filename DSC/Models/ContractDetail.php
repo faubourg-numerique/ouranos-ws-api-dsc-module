@@ -2,6 +2,7 @@
 
 namespace API\Modules\DSC\Models;
 
+use API\Enums\NgsiLdAttributeType;
 use API\Models\Entity;
 use API\Traits\Updatable;
 use Core\Model;
@@ -16,13 +17,16 @@ class ContractDetail extends Model
     public string $hasRole;
     public string $hasContract;
     public string $hasWorkspace;
+    public bool $synchronized = false;
     public ?string $scopeType = null;
     public ?string $scopeEntity = null;
     public ?string $roleScopeName = null;
 
     public function toEntity(): Entity
     {
-        $entity = new Entity();
+        $entity = new Entity([
+            "synchronized" => ["type" => NgsiLdAttributeType::Property->value, "value" => $this->synchronized]
+        ]);
         $entity->setId($this->id);
         $entity->setType(self::TYPE);
         $entity->setRelationship("hasRole", $this->hasRole);
@@ -43,6 +47,7 @@ class ContractDetail extends Model
     public function fromEntity(Entity $entity): void
     {
         $this->id = $entity->getId();
+        $this->synchronized = $entity->getProperty("synchronized") ?? false;
         $this->hasRole = $entity->getRelationship("hasRole");
         $this->hasContract = $entity->getRelationship("hasContract");
         $this->hasWorkspace = $entity->getRelationship("hasWorkspace");

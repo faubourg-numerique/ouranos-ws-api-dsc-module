@@ -3,32 +3,38 @@
 namespace API\Modules\DSC\Controllers;
 
 use API\Enums\MimeType;
+use API\Managers\ServiceManager;
 use API\Managers\TypeManager;
 use API\Managers\WorkspaceManager;
-use API\Managers\ServiceManager;
-use API\Modules\DSC\Managers\VCVerifierManager;
-use API\Modules\DSC\Managers\TrustedIssuersListManager;
 use API\Modules\DSC\Managers\AuthorizationRegistryGrantManager;
 use API\Modules\DSC\Managers\AuthorizationRegistryManager;
 use API\Modules\DSC\Managers\ContractDetailManager;
 use API\Modules\DSC\Managers\ContractManager;
+use API\Modules\DSC\Managers\ContractPolicyManager;
 use API\Modules\DSC\Managers\RoleManager;
+use API\Modules\DSC\Managers\TrustedIssuersListManager;
+use API\Modules\DSC\Managers\VCVerifierManager;
 use API\Modules\DSC\Models\Contract;
 use API\Modules\DSC\Models\DelegationEvidence;
 use API\Modules\DSC\Proxies\AuthorizationRegistryProxy;
+use API\Modules\DataServices\Controllers\PolicyController;
+use API\Modules\DataServices\Models\PolicyOperation;
 use API\StaticClasses\Utils;
 use Core\API;
-use Core\Controller;
-use Core\HttpResponseStatusCodes;
-use Core\HttpRequestMethods;
 use Core\Helpers\RequestHelper;
+use Core\HttpRequestMethods;
+use Core\HttpResponseStatusCodes;
 
-class ContractController extends Controller
+class ContractController extends PolicyController
 {
     private WorkspaceManager $workspaceManager;
     private ContractManager $contractManager;
     private ContractDetailManager $contractDetailManager;
     private TypeManager $typeManager;
+    private ServiceManager $serviceManager;
+    private VCVerifierManager $vcVerifierManager;
+    private TrustedIssuersListManager $trustedIssuersListManager;
+    private RoleManager $roleManager;
     private AuthorizationRegistryManager $authorizationRegistryManager;
     private AuthorizationRegistryGrantManager $authorizationRegistryGrantManager;
 
@@ -62,25 +68,7 @@ class ContractController extends Controller
 
     public function store(string $workspaceId): void
     {
-        $workspace = $this->workspaceManager->readOne($workspaceId);
-
-        $data = API::request()->getDecodedJsonBody();
-
-        //Validation::validateContract($data);
-
-        $contract = new Contract($data);
-        $contract->id = Utils::generateUniqueNgsiLdUrn(Contract::TYPE);
-
-        //if ($contract->hasWorkspace !== $workspace->id) {
-        //    throw new ContractControllerException\BadWorkspaceException();
-        //}
-
-        $this->contractManager->create($contract);
-
-        API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_CREATED);
-        API::response()->setHeader("Content-Type", MimeType::Json->value);
-        API::response()->setJsonBody($contract, JSON_UNESCAPED_SLASHES);
-        API::response()->send();
+        $this->change($workspaceId, "create", Utils::generateUniqueNgsiLdUrn(Contract::TYPE));
     }
 
     public function show(string $workspaceId, string $id): void
@@ -101,51 +89,21 @@ class ContractController extends Controller
 
     public function update(string $workspaceId, string $id): void
     {
-        $workspace = $this->workspaceManager->readOne($workspaceId);
-
-        $contract = $this->contractManager->readOne($id);
-
-        //if ($contract->hasWorkspace !== $workspace->id) {
-        //    throw new ContractControllerException\BadWorkspaceException();
-        //}
-
-        $data = API::request()->getDecodedJsonBody();
-
-        // Validation::validateContract($data);
-
-        $contract->update($data);
-
-        $this->contractManager->update($contract);
-
-        $this->contractManager->update($contract);
-
-        API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_OK);
-        API::response()->setHeader("Content-Type", MimeType::Json->value);
-        API::response()->setJsonBody($contract, JSON_UNESCAPED_SLASHES);
-        API::response()->send();
+        $this->change($workspaceId, "update", $id);
     }
 
     public function destroy(string $workspaceId, string $id): void
     {
-        $workspace = $this->workspaceManager->readOne($workspaceId);
+        $this->change($workspaceId, "delete", $id);
+    }
 
-        $contract = $this->contractManager->readOne($id);
-
-        //if ($contract->hasWorkspace !== $workspace->id) {
-        //    throw new ContractControllerException\BadWorkspaceException();
-        //}
-
-        $query = "hasContract==\"{$contract->id}\"";
-        $contractDetails = $this->contractDetailManager->readMultiple($query);
-
-        //if ($contractDetails) {
-        //    throw new ContractControllerException\RelationshipException();
-        //}
-
-        $this->contractManager->delete($contract);
-
-        API::response()->setStatusCode(HttpResponseStatusCodes::HTTP_NO_CONTENT);
-        API::response()->send();
+    private function change(string $workspaceId, string $action, string $id): void
+    {
+        global $systemEntityManager;
+        $operation = new PolicyOperation($workspaceId, $action, Contract::TYPE, $id);
+        $manager = new ContractPolicyManager($systemEntityManager, $operation);
+        $data = $action === "delete" ? null : API::request()->getDecodedJsonBody();
+        $this->runPolicyOperation($operation, fn ($workspace, $policies) => $manager->change($workspace, $policies, $data));
     }
 
     public function synchronize(string $workspaceId, string $id): void
