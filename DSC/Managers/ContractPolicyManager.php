@@ -118,7 +118,12 @@ class ContractPolicyManager
         }
 
         if ($this->operation->state !== "not_applied") {
-            $policies->synchronize($workspace, $roles, $isDetail && $action !== "delete" ? $target : null);
+            $policies->synchronize(
+                $workspace,
+                $roles,
+                $isDetail && $action !== "delete" ? $target : null,
+                !$isDetail && $action === "update" ? $details : []
+            );
         }
         return $action === "delete" ? null : $target;
     }
